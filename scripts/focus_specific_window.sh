@@ -155,7 +155,7 @@ echo "Read last_focused_window_id: '$last_focused_window_id' from $LAST_FOCUS_FI
 
 start_time=$(perl -MTime::HiRes=time -e 'printf "%.3f\n", time')
 
-app_windows_count=$(echo "$all_windows" | jq --arg app_name "$app_name" '[.[] | select(.app == $app_name)] | length')
+app_windows_count=$(echo "$all_windows" | jq --arg app_name "$app_name" --arg prefix "$original_window_title_prefix_arg" '[.[] | select(.app == $app_name and (.title // "" | tostring | contains($prefix)))] | length')
 # Ensure config file exists
 if [[ ! -f "$CONFIG_FILE" ]]; then
   echo "ERROR: Unified config file not found at $CONFIG_FILE." >>"$LOG_FILE"
@@ -171,7 +171,7 @@ PROFILES_JSON=$(echo "$CONFIG_CONTENT" | jq -r ".profiles // {}")
 WINDOW_FOCUS_JSON=$(echo "$CONFIG_CONTENT" | jq -r ".window_focus // {}")
 
 if [[ "$app_windows_count" -eq 0 ]]; then
-  echo "$app_name not running or no windows, attempting to open..." >>"$LOG_FILE"
+  echo "$app_name not running or no windows matching prefix '$original_window_title_prefix_arg', attempting to open..." >>"$LOG_FILE"
 
   # Check for startup configuration in window_focus
   STARTUP_CONFIG=$(
@@ -206,188 +206,229 @@ if [[ "$app_windows_count" -eq 0 ]]; then
     CHROME_PROFILE=""
 
     if [[ -n "$PROFILE_KEY" ]]; then
-      CHROME_PROFILE=$(echo "$PROFILES_JSON" | jq -r ".profiles[\"$PROFILE_KEY\"] // empty")
+      CHROME_PROFILE=$(echo "$PROFILES_JSON" | jq -r "."$PROFILE_KEY" // empty")
     fi
 
-    if [[ -n "$URL" && -n "$CHROME_PROFILE" ]]; then
-      echo "Opening Chrome with URL: $URL and profile: $CHROME_PROFILE" >>"$LOG_FILE"
-      open -na "Google Chrome" --args --profile-directory="$CHROME_PROFILE" "$URL"
-    elif [[ -n "$URL" ]]; then
-      echo "Opening Chrome with URL: $URL (no specific profile)" >>"$LOG_FILE"
-      open -na "Google Chrome" --args "$URL"
+    OPEN_CHROME_BIN="$HOME/.local/switch-flow/scripts/open_chrome.sh"
+    OPEN_CHROME_ARGS="-n \"$original_window_title_prefix_arg\""
+
+    if [[ -n "$CHROME_PROFILE" ]]; then
+      OPEN_CHROME_ARGS+=" -p \"$CHROME_PROFILE\""
+    fi
+
+    FOLDER=$(echo "$STARTUP_CONFIG" | jq -r '.folder // empty')
+    if [[ -n "$URL" && "$URL" != "null" ]]; then
+      OPEN_CHROME_ARGS+=" -u \"$URL\""
+      echo "Launching Chrome with URL: $URL, profile: $CHROME_PROFILE, name: $original_window_title_prefix_arg" >>"$LOG_FILE"
+    elif [[ -n "$FOLDER" && "$FOLDER" != "null" ]]; then
+      OPEN_CHROME_ARGS+=" -f \"$FOLDER\""
+      echo "Launching Chrome with folder: $FOLDER, profile: $CHROME_PROFILE, name: $original_window_title_prefix_arg" >>"$LOG_FILE"
     else
-      echo "Startup config found for Chrome but missing URL or profile. Falling back to generic open." >>"$LOG_FILE"
+      echo "Startup config found for Chrome but missing URL or folder. Falling back to generic open." >>"$LOG_FILE"
       open -a "$app_name"
+      # If generic open, we can't reliably wait for a specific window title, so exit.
+      exit 0
+    fi
+
+    if [[ -n "$URL" || -n "$FOLDER" ]]; then
+      eval "$OPEN_CHROME_BIN $OPEN_CHROME_ARGS"
+      if [ $? -ne 0 ]; then
+        echo "ERROR: Failed to open Chrome with startup config for '$original_window_title_prefix_arg'." >>"$LOG_FILE"
+        exit 1
+      fi
+
+      echo "Chrome launched. Waiting for window to appear and focusing..." >>"$LOG_FILE"
+      # Wait for the new window to appear and focus it
+      MAX_RETRIES=10
+      RETRY_COUNT=0
+      NEW_WINDOW_ID=""
+      while [[ -z "$NEW_WINDOW_ID" && "$RETRY_COUNT" -lt "$MAX_RETRIES" ]]; do
+        sleep 0.5 # Wait for 0.5 seconds
+        # Refresh all_windows cache
+        "$HOME/.local/switch-flow/scripts/refresh_window_list.sh" >/dev/null 2>&1
+        all_windows=$(cat "$cache_file")
+
+        NEW_WINDOW_ID=$(echo "$all_windows" | jq -r --arg app "$app_name" --arg prefix "$original_window_title_prefix_arg" \
+          '.[] | select(.app == $app and (.title // "" | tostring | contains($prefix))) | .id' | head -n 1)
+
+        if [[ -n "$NEW_WINDOW_ID" ]]; then
+          echo "Found newly opened Chrome window ID: $NEW_WINDOW_ID" >>"$LOG_FILE"
+          next_window_to_focus="$NEW_WINDOW_ID"
+          break
+        fi
+        RETRY_COUNT=$((RETRY_COUNT + 1))
+        echo "Retry $RETRY_COUNT: Still waiting for Chrome window '$original_window_title_prefix_arg' to appear." >>"$LOG_FILE"
+      done
+
+      if [[ -z "$NEW_WINDOW_ID" ]]; then
+        echo "ERROR: Timed out waiting for Chrome window '$original_window_title_prefix_arg' to appear after launch." >>"$LOG_FILE"
+        exit 1
+      fi
     fi
   else
     open -a "$app_name"
+    # If generic open, we can't reliably wait for a specific window title, so exit.
+    exit 0
   fi
 
-  if [ $? -ne 0 ]; then
-    echo "ERROR: Failed to open application '$app_name'." >>"$LOG_FILE"
+else # app_windows_count > 0, meaning there are existing windows to consider
+  # Windows to cycle should use the original_window_title_prefix_arg for grouping,
+  # but focusing might use the target_specific_prefix for initial selection.
+  if [[ -n "$original_window_title_prefix_arg" ]]; then
+    windows_to_cycle=($(echo "$all_windows" | jq -r --arg app "$app_name" --arg prefix "$original_window_title_prefix_arg" \
+      '.[] | select(.app == $app and (.title // "" | tostring | contains($prefix))) | .id' | sort -n))
+  else # No prefix means cycle all windows of the app
+
+    windows_to_cycle=($(echo "$all_windows" | jq -r --arg app "$app_name" \
+      '.[] | select(.app == $app) | .id' | sort -n))
+  fi
+  echo "Windows to cycle for '$app_name' with original prefix '$original_window_title_prefix_arg' (${#windows_to_cycle[@]}): ${windows_to_cycle[*]}" >>"$LOG_FILE"
+
+  if [[ ${#windows_to_cycle[@]} -eq 0 ]]; then
+    echo "ERROR: No window for app: $app_name, original prefix: ${original_window_title_prefix_arg:-<any>}. This should not happen if app_windows_count was > 0." >>"$LOG_FILE"
     exit 1
   fi
-  # If open was successful, we assume the app will eventually appear and exit successfully for now.
-  # A subsequent cycle will pick it up.
-  exit 0
-fi
 
-# Windows to cycle should use the original_window_title_prefix_arg for grouping,
-# but focusing might use the target_specific_prefix for initial selection.
-if [[ -n "$original_window_title_prefix_arg" ]]; then
-  windows_to_cycle=($(echo "$all_windows" | jq -r --arg app "$app_name" --arg prefix "$original_window_title_prefix_arg" \
-    '.[] | select(.app == $app and (.title // "" | tostring | contains($prefix))) | .id' | sort -n))
-else # No prefix means cycle all windows of the app
-
-  windows_to_cycle=($(echo "$all_windows" | jq -r --arg app "$app_name" \
-    '.[] | select(.app == $app) | .id' | sort -n))
-fi
-echo "Windows to cycle for '$app_name' with original prefix '$original_window_title_prefix_arg' (${#windows_to_cycle[@]}): ${windows_to_cycle[*]}" >>"$LOG_FILE"
-
-if [[ ${#windows_to_cycle[@]} -eq 0 ]]; then
-  echo "ERROR: No window for app: $app_name, original prefix: ${original_window_title_prefix_arg:-<any>}." >>"$LOG_FILE"
-  exit 1
-fi
-
-valid_last_focused_id=""
-last_focused_window_title=""
-if [[ -n "$last_focused_window_id" ]]; then
-  last_focused_window_json=$(echo "$all_windows" | jq --argjson id "$last_focused_window_id" '.[] | select(.id == ($id | tonumber // $id))')
-  if [[ -n "$last_focused_window_json" ]] && [[ "$last_focused_window_json" != "null" ]]; then
-    last_focused_window_app=$(echo "$last_focused_window_json" | jq -r '.app')
-    fetched_title=$(echo "$last_focused_window_json" | jq -r '.title')
-    # Check if last focused belongs to the current cycle group
-    if [[ "$last_focused_window_app" == "$app_name" ]] &&
-      ([[ -z "$original_window_title_prefix_arg" ]] || [[ "$fetched_title" == *"$original_window_title_prefix_arg"* ]]); then
-      valid_last_focused_id="$last_focused_window_id"
-      last_focused_window_title="$fetched_title"
-      echo "Validated last_focused_window_id: $valid_last_focused_id ('$last_focused_window_title')" >>"$LOG_FILE"
+  valid_last_focused_id=""
+  last_focused_window_title=""
+  if [[ -n "$last_focused_window_id" ]]; then
+    last_focused_window_json=$(echo "$all_windows" | jq --argjson id "$last_focused_window_id" '.[] | select(.id == ($id | tonumber // $id))')
+    if [[ -n "$last_focused_window_json" ]] && [[ "$last_focused_window_json" != "null" ]]; then
+      last_focused_window_app=$(echo "$last_focused_window_json" | jq -r '.app')
+      fetched_title=$(echo "$last_focused_window_json" | jq -r '.title')
+      # Check if last focused belongs to the current cycle group
+      if [[ "$last_focused_window_app" == "$app_name" ]] &&
+        ([[ -z "$original_window_title_prefix_arg" ]] || [[ "$fetched_title" == *"$original_window_title_prefix_arg"* ]]); then
+        valid_last_focused_id="$last_focused_window_id"
+        last_focused_window_title="$fetched_title"
+        echo "Validated last_focused_window_id: $valid_last_focused_id ('$last_focused_window_title')" >>"$LOG_FILE"
+      else
+        echo "Invalidated last_focused_window_id '$last_focused_window_id': app/title mismatch for cycle group. App: '$last_focused_window_app', Title: '$fetched_title'." >>"$LOG_FILE"
+        last_focused_window_id="" # Clear it so it's not used for P2/P3 initial focus if invalid for cycle group
+      fi
     else
-      echo "Invalidated last_focused_window_id '$last_focused_window_id': app/title mismatch for cycle group. App: '$last_focused_window_app', Title: '$fetched_title'." >>"$LOG_FILE"
-      last_focused_window_id="" # Clear it so it's not used for P2/P3 initial focus if invalid for cycle group
+      echo "Invalidated last_focused_window_id '$last_focused_window_id': not in all_windows." >>"$LOG_FILE"
+      last_focused_window_id=""
     fi
-  else
-    echo "Invalidated last_focused_window_id '$last_focused_window_id': not in all_windows." >>"$LOG_FILE"
-    last_focused_window_id=""
   fi
-fi
 
-next_window_to_focus=""
-current_window_is_in_cycle=false
-if [[ -n "$current_window_id" ]] && [[ "$current_window_app" == "$app_name" ]]; then
-  for win_id in "${windows_to_cycle[@]}"; do if [[ "$win_id" == "$current_window_id" ]]; then
-    current_window_is_in_cycle=true
-    break
-  fi; done
-fi
-echo "current_window_is_in_cycle (for $app_name, original_prefix '$original_window_title_prefix_arg'): $current_window_is_in_cycle" >>"$LOG_FILE"
+  next_window_to_focus=""
+  current_window_is_in_cycle=false
+  if [[ -n "$current_window_id" ]] && [[ "$current_window_app" == "$app_name" ]]; then
+    for win_id in "${windows_to_cycle[@]}"; do if [[ "$win_id" == "$current_window_id" ]]; then
+      current_window_is_in_cycle=true
+      break
+    fi; done
+  fi
+  echo "current_window_is_in_cycle (for $app_name, original_prefix '$original_window_title_prefix_arg'): $current_window_is_in_cycle" >>"$LOG_FILE"
 
-if [[ "$current_window_is_in_cycle" == true ]]; then
-  echo "--- CYCLING LOGIC for $app_name --- " >>"$LOG_FILE"
-  found_current_in_cycle=false
-  for i in "${!windows_to_cycle[@]}"; do
-    if [[ "${windows_to_cycle[$i]}" == "$current_window_id" ]]; then
-      next_index=$(((i + 1) % ${#windows_to_cycle[@]}))
-      next_window_to_focus=${windows_to_cycle[$next_index]}
-      found_current_in_cycle=true
-      echo "Cycling: Current $current_window_id ('$current_window_title') in cycle. Next is $next_window_to_focus." >>"$LOG_FILE"
+  if [[ "$current_window_is_in_cycle" == true ]]; then
+    echo "--- CYCLING LOGIC for $app_name --- " >>"$LOG_FILE"
+    found_current_in_cycle=false
+    for i in "${!windows_to_cycle[@]}"; do
+      if [[ "${windows_to_cycle[$i]}" == "$current_window_id" ]]; then
+        next_index=$(((i + 1) % ${#windows_to_cycle[@]}))
+        next_window_to_focus=${windows_to_cycle[$next_index]}
+        found_current_in_cycle=true
+        echo "Cycling: Current $current_window_id ('$current_window_title') in cycle. Next is $next_window_to_focus." >>"$LOG_FILE"
 
-      if $is_context_aware_prefix_arg; then # Only update context if original prefix was context-aware
-        echo "CONTEXT UPDATE (Window Cycle): Prefix '$original_window_title_prefix_arg' is context-aware." >>"$LOG_FILE"
-        next_window_title_to_focus_val=$(echo "$all_windows" | jq -r --argjson id "$next_window_to_focus" '.[] | select(.id == ($id | tonumber // $id)) | .title')
-        current_selected_context_from_file=""
-        if [[ -f "$SELECTION_FILE" ]]; then current_selected_context_from_file=$(cat "$SELECTION_FILE"); fi
-        echo "CONTEXT UPDATE (Window Cycle): Next title '$next_window_title_to_focus_val'. Current SELECTION_FILE: '$current_selected_context_from_file'." >>"$LOG_FILE"
+        if $is_context_aware_prefix_arg; then # Only update context if original prefix was context-aware
+          echo "CONTEXT UPDATE (Window Cycle): Prefix '$original_window_title_prefix_arg' is context-aware." >>"$LOG_FILE"
+          next_window_title_to_focus_val=$(echo "$all_windows" | jq -r --argjson id "$next_window_to_focus" '.[] | select(.id == ($id | tonumber // $id)) | .title')
+          current_selected_context_from_file=""
+          if [[ -f "$SELECTION_FILE" ]]; then current_selected_context_from_file=$(cat "$SELECTION_FILE"); fi
+          echo "CONTEXT UPDATE (Window Cycle): Next title '$next_window_title_to_focus_val'. Current SELECTION_FILE: '$current_selected_context_from_file'." >>"$LOG_FILE"
 
-        _found_ctx_update=false
-        for allowed_ctx in "${whitelist[@]}"; do
-          expected_title_start="${original_window_title_prefix_arg}${allowed_ctx}" # e.g. "docs-wehiko"
-          if [[ "$next_window_title_to_focus_val" == "$expected_title_start"* ]]; then
-            potential_new_context="$allowed_ctx"
-            echo "CONTEXT UPDATE (Window Cycle): Matched! potential_new_context '$potential_new_context'." >>"$LOG_FILE"
-            if [[ "$potential_new_context" != "$current_selected_context_from_file" ]]; then
-              _new_selection_file_content="$potential_new_context"     # Update candidate
-              _new_active_state_content="true"                         # This action makes context active
-              derived_context_from_prefix_arg="$potential_new_context" # Update for this run
-              echo "TMUX_CONTEXT_PREP (Window Cycle Update): SELECTION_FILE candidate '$_new_selection_file_content', ACTIVE_STATE candidate 'true'" >>"$LOG_FILE"
-            elif [[ "$_new_active_state_content" != "true" ]]; then
-              # If context matches but was not active, make it active
-              _new_active_state_content="true"
-              echo "TMUX_CONTEXT_PREP (Window Cycle Affirm Active): ACTIVE_STATE candidate 'true'" >>"$LOG_FILE"
+          _found_ctx_update=false
+          for allowed_ctx in "${whitelist[@]}"; do
+            expected_title_start="${original_window_title_prefix_arg}${allowed_ctx}" # e.g. "docs-wehiko"
+            if [[ "$next_window_title_to_focus_val" == "$expected_title_start"* ]]; then
+              potential_new_context="$allowed_ctx"
+              echo "CONTEXT UPDATE (Window Cycle): Matched! potential_new_context '$potential_new_context'." >>"$LOG_FILE"
+              if [[ "$potential_new_context" != "$current_selected_context_from_file" ]]; then
+                _new_selection_file_content="$potential_new_context"     # Update candidate
+                _new_active_state_content="true"                         # This action makes context active
+                derived_context_from_prefix_arg="$potential_new_context" # Update for this run
+                echo "TMUX_CONTEXT_PREP (Window Cycle Update): SELECTION_FILE candidate '$_new_selection_file_content', ACTIVE_STATE candidate 'true'" >>"$LOG_FILE"
+              elif [[ "$_new_active_state_content" != "true" ]]; then
+                # If context matches but was not active, make it active
+                _new_active_state_content="true"
+                echo "TMUX_CONTEXT_PREP (Window Cycle Affirm Active): ACTIVE_STATE candidate 'true'" >>"$LOG_FILE"
+              fi
+              _found_ctx_update=true
+              break
             fi
-            _found_ctx_update=true
+          done
+          if ! $_found_ctx_update; then echo "CONTEXT UPDATE (Window Cycle): No context derived from next title. Active state may remain as per initial prefix logic." >>"$LOG_FILE"; fi
+        fi # end if is_context_aware_prefix_arg for CONTEXT UPDATE
+        break
+      fi                               # end if current window found in cycle
+    done                               # end for loop windows_to_cycle
+    if ! $found_current_in_cycle; then # Should not happen if current_window_is_in_cycle is true
+      next_window_to_focus=${windows_to_cycle[0]}
+      echo "Cycling fallback (current window not found in its own cycle list - unexpected). Focusing first in list." >>"$LOG_FILE"
+    fi
+  else # Not cycling, this is an initial focus for this app/prefix group
+    echo "--- INITIAL FOCUS LOGIC for $app_name --- " >>"$LOG_FILE"
+    # P1: Try to find a window matching the target_specific_prefix (which might be context-resolved like "docs-wehiko")
+    if [[ -n "$target_specific_prefix" ]] && [[ "$target_specific_prefix" != "$original_window_title_prefix_arg" || $is_context_aware_prefix_arg ]]; then # Search if prefix was resolved or is context aware (even if default)
+      for win_id_candidate in "${windows_to_cycle[@]}"; do
+        candidate_title=$(echo "$all_windows" | jq -r --argjson id "$win_id_candidate" '.[] | select(.id == ($id | tonumber // $id)) | .title')
+        if [[ "$candidate_title" == *"$target_specific_prefix"* ]]; then
+          next_window_to_focus="$win_id_candidate"
+          echo "P1: Found window '$candidate_title' (ID $next_window_to_focus) matching target_specific_prefix '$target_specific_prefix'." >>"$LOG_FILE"
+          break
+        fi
+      done
+    fi
+
+    # P2: If P1 failed, and if last_focused_window_id is valid for this cycle group AND its title matches target_specific_prefix
+    if [[ -z "$next_window_to_focus" ]] && [[ -n "$last_focused_window_id" ]] && [[ -n "$last_focused_window_title" ]]; then
+      if [[ -n "$target_specific_prefix" ]] && [[ "$last_focused_window_title" == *"$target_specific_prefix"* ]]; then
+        # Check if last_focused_window_id is actually in windows_to_cycle
+        for win_id_check in "${windows_to_cycle[@]}"; do
+          if [[ "$win_id_check" == "$last_focused_window_id" ]]; then
+            next_window_to_focus="$last_focused_id"
+            echo "P2: Using last focused window ID $last_focused_window_id ('$last_focused_window_title') as it matches target_specific_prefix '$target_specific_prefix' and is in cycle group." >>"$LOG_FILE"
             break
           fi
         done
-        if ! $_found_ctx_update; then echo "CONTEXT UPDATE (Window Cycle): No context derived from next title. Active state may remain as per initial prefix logic." >>"$LOG_FILE"; fi
-      fi # end if is_context_aware_prefix_arg for CONTEXT UPDATE
-      break
-    fi                               # end if current window found in cycle
-  done                               # end for loop windows_to_cycle
-  if ! $found_current_in_cycle; then # Should not happen if current_window_is_in_cycle is true
-    next_window_to_focus=${windows_to_cycle[0]}
-    echo "Cycling fallback (current window not found in its own cycle list - unexpected). Focusing first in list." >>"$LOG_FILE"
-  fi
-else # Not cycling, this is an initial focus for this app/prefix group
-  echo "--- INITIAL FOCUS LOGIC for $app_name --- " >>"$LOG_FILE"
-  # P1: Try to find a window matching the target_specific_prefix (which might be context-resolved like "docs-wehiko")
-  if [[ -n "$target_specific_prefix" ]] && [[ "$target_specific_prefix" != "$original_window_title_prefix_arg" || $is_context_aware_prefix_arg ]]; then # Search if prefix was resolved or is context aware (even if default)
-    for win_id_candidate in "${windows_to_cycle[@]}"; do
-      candidate_title=$(echo "$all_windows" | jq -r --argjson id "$win_id_candidate" '.[] | select(.id == ($id | tonumber // $id)) | .title')
-      if [[ "$candidate_title" == *"$target_specific_prefix"* ]]; then
-        next_window_to_focus="$win_id_candidate"
-        echo "P1: Found window '$candidate_title' (ID $next_window_to_focus) matching target_specific_prefix '$target_specific_prefix'." >>"$LOG_FILE"
-        break
       fi
-    done
-  fi
+    fi
 
-  # P2: If P1 failed, and if last_focused_window_id is valid for this cycle group AND its title matches target_specific_prefix
-  if [[ -z "$next_window_to_focus" ]] && [[ -n "$last_focused_window_id" ]] && [[ -n "$last_focused_window_title" ]]; then
-    if [[ -n "$target_specific_prefix" ]] && [[ "$last_focused_window_title" == *"$target_specific_prefix"* ]]; then
-      # Check if last_focused_window_id is actually in windows_to_cycle
-      for win_id_check in "${windows_to_cycle[@]}"; do
-        if [[ "$win_id_check" == "$last_focused_window_id" ]]; then
-          next_window_to_focus="$last_focused_id"
-          echo "P2: Using last focused window ID $last_focused_window_id ('$last_focused_window_title') as it matches target_specific_prefix '$target_specific_prefix' and is in cycle group." >>"$LOG_FILE"
+    # P3: If P1/P2 failed, and if last_focused_window_id is valid for this cycle group AND its title matches original_window_title_prefix_arg (less specific)
+    if [[ -z "$next_window_to_focus" ]] && [[ -n "$last_focused_window_id" ]] && [[ -n "$last_focused_window_title" ]]; then
+      if [[ -n "$original_window_title_prefix_arg" ]] && [[ "$last_focused_window_title" == *"$original_window_title_prefix_arg"* ]]; then
+        for win_id_check in "${windows_to_cycle[@]}"; do
+          if [[ "$win_id_check" == "$last_focused_window_id" ]]; then
+            next_window_to_focus="$last_focused_window_id"
+            echo "P3: Using last focused window ID $last_focused_window_id ('$last_focused_window_title') as it matches original_window_title_prefix_arg '$original_window_title_prefix_arg' and is in cycle group." >>"$LOG_FILE"
+            break
+          fi
+        done
+      fi
+    fi
+
+    # P4: Fallback to the first window in the cycle list that matches target_specific_prefix (if not already chosen by P1 which is similar)
+    if [[ -z "$next_window_to_focus" ]] && [[ -n "$target_specific_prefix" ]] && [[ "$target_specific_prefix" != "$original_window_title_prefix_arg" || $is_context_aware_prefix_arg ]]; then
+      for win_id_candidate in "${windows_to_cycle[@]}"; do # Redundant with P1 but as a fallback
+        candidate_title=$(echo "$all_windows" | jq -r --argjson id "$win_id_candidate" '.[] | select(.id == ($id | tonumber // $id)) | .title')
+        if [[ "$candidate_title" == *"$target_specific_prefix"* ]]; then
+          next_window_to_focus="$win_id_candidate"
+          echo "P4: Found first window '$candidate_title' (ID $next_window_to_focus) in cycle list matching target_specific_prefix '$target_specific_prefix'." >>"$LOG_FILE"
           break
         fi
       done
     fi
-  fi
 
-  # P3: If P1/P2 failed, and if last_focused_window_id is valid for this cycle group AND its title matches original_window_title_prefix_arg (less specific)
-  if [[ -z "$next_window_to_focus" ]] && [[ -n "$last_focused_window_id" ]] && [[ -n "$last_focused_window_title" ]]; then
-    if [[ -n "$original_window_title_prefix_arg" ]] && [[ "$last_focused_window_title" == *"$original_window_title_prefix_arg"* ]]; then
-      for win_id_check in "${windows_to_cycle[@]}"; do
-        if [[ "$win_id_check" == "$last_focused_window_id" ]]; then
-          next_window_to_focus="$last_focused_window_id"
-          echo "P3: Using last focused window ID $last_focused_window_id ('$last_focused_window_title') as it matches original_window_title_prefix_arg '$original_window_title_prefix_arg' and is in cycle group." >>"$LOG_FILE"
-          break
-        fi
-      done
+    # P5: Final fallback: first window in the cycle list for the original prefix.
+    if [[ -z "$next_window_to_focus" ]] && [[ ${#windows_to_cycle[@]} -gt 0 ]]; then
+      next_window_to_focus=${windows_to_cycle[0]}
+      first_win_title=$(echo "$all_windows" | jq -r --argjson id "$next_window_to_focus" '.[] | select(.id == ($id|tonumber//$id)) | .title')
+      echo "P5: Using first window ID $next_window_to_focus ('$first_win_title') from the cycle list for original prefix '$original_window_title_prefix_arg'." >>"$LOG_FILE"
     fi
-  fi
-
-  # P4: Fallback to the first window in the cycle list that matches target_specific_prefix (if not already chosen by P1 which is similar)
-  if [[ -z "$next_window_to_focus" ]] && [[ -n "$target_specific_prefix" ]] && [[ "$target_specific_prefix" != "$original_window_title_prefix_arg" || $is_context_aware_prefix_arg ]]; then
-    for win_id_candidate in "${windows_to_cycle[@]}"; do # Redundant with P1 but as a fallback
-      candidate_title=$(echo "$all_windows" | jq -r --argjson id "$win_id_candidate" '.[] | select(.id == ($id | tonumber // $id)) | .title')
-      if [[ "$candidate_title" == *"$target_specific_prefix"* ]]; then
-        next_window_to_focus="$win_id_candidate"
-        echo "P4: Found first window '$candidate_title' (ID $next_window_to_focus) in cycle list matching target_specific_prefix '$target_specific_prefix'." >>"$LOG_FILE"
-        break
-      fi
-    done
-  fi
-
-  # P5: Final fallback: first window in the cycle list for the original prefix.
-  if [[ -z "$next_window_to_focus" ]] && [[ ${#windows_to_cycle[@]} -gt 0 ]]; then
-    next_window_to_focus=${windows_to_cycle[0]}
-    first_win_title=$(echo "$all_windows" | jq -r --argjson id "$next_window_to_focus" '.[] | select(.id == ($id|tonumber//$id)) | .title')
-    echo "P5: Using first window ID $next_window_to_focus ('$first_win_title') from the cycle list for original prefix '$original_window_title_prefix_arg'." >>"$LOG_FILE"
-  fi
-fi # End of current_window_is_in_cycle / initial focus logic
+  fi # End of current_window_is_in_cycle / initial focus logic
+fi # Closes: if [[ "$app_windows_count" -eq 0 ]]; then
 
 # --- TMUX Operations ---
 if [[ -n "$next_window_to_focus" ]]; then # Proceed only if a window was determined
@@ -557,7 +598,7 @@ if [[ -n "$next_window_to_focus" ]]; then # Proceed only if a window was determi
   # Grayscale logic: Only apply if enabled in config
   if [[ "$ENABLE_GRAYSCALE_TOGGLE" == "true" ]]; then
     # Check if the current hotkey's configuration has an "options" object with "grayscale_off": true
-    SHOULD_GRAYSCALE_BE_OFF=$(echo "$CONFIG_CONTENT" | jq -r --arg hotkey "$hotkey_arg" ' 
+    SHOULD_GRAYSCALE_BE_OFF=$(echo "$CONFIG_CONTENT" | jq -r --arg hotkey "$hotkey_arg" '
       .window_focus[$hotkey][] | select(has("options") and .options.grayscale_off == true) | .options.grayscale_off // false
       ' | head -n 1)
 

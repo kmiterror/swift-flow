@@ -61,31 +61,23 @@ extract_bookmarks() {
 ' "$bookmarks_file"
 }
 
-# Check if a window with the title beginning with the specified prefix already exists
-window_exists=$(yabai -m query --windows | jq -r ".[] | select(.title | startswith(\"$window_name_prefix\")) | .id")
+echo "Opening Chrome with window name '$window_name_prefix'"
 
-# If the window does not exist, open a new one
-if [ -z "$window_exists" ]; then
-  echo "Opening Chrome with window name '$window_name_prefix'"
+if [ -n "$bookmark_folder" ]; then
+  # Extract URLs from the specified bookmark folder
+  urls=$(extract_bookmarks "$bookmark_folder" "$profile_directory")
 
-  if [ -n "$bookmark_folder" ]; then
-    # Extract URLs from the specified bookmark folder
-    urls=$(extract_bookmarks "$bookmark_folder" "$profile_directory")
-
-    if [ -z "$urls" ]; then
-      echo "No bookmarks found in folder '$bookmark_folder'"
-      exit 1
-    fi
-
-    # Open Chrome with the extracted URLs in separate tabs
-    open -na 'Google Chrome' --args --window-name="$window_name_prefix" --new-window $(echo "$urls" | xargs) --profile-directory="$profile_directory"
-  elif [ -n "$url" ]; then
-    # Open Chrome with the specified URL
-    open -na 'Google Chrome' --args --window-name="$window_name_prefix" --new-window "$url" --profile-directory="$profile_directory"
-  else
-    echo "No URL or bookmark folder specified."
+  if [ -z "$urls" ]; then
+    echo "No bookmarks found in folder '$bookmark_folder'" >>/dev/stderr
     exit 1
   fi
+
+  # Open Chrome with the extracted URLs in separate tabs
+  open -na 'Google Chrome' --args --window-name="$window_name_prefix" --new-window $(echo "$urls" | xargs) --profile-directory="$profile_directory"
+elif [ -n "$url" ]; then
+  # Open Chrome with the specified URL
+  open -na 'Google Chrome' --args --window-name="$window_name_prefix" --new-window "$url" --profile-directory="$profile_directory"
 else
-  echo "A window with the name prefix '$window_name_prefix' already exists. Skipping."
+  echo "No URL or bookmark folder specified." >>/dev/stderr
+  exit 1
 fi
