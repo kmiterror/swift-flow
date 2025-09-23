@@ -123,6 +123,12 @@ CURRENT_ATTEMPT_INDEX="$INITIAL_TARGET_INDEX"
 # Loop through applications, starting from the determined initial target index
 for ((k = 0; k < ${#WINDOW_CONFIGS[@]}; k++)); do
   APP_CONFIG_JSON="${WINDOW_CONFIGS[$CURRENT_ATTEMPT_INDEX]}"
+  # Skip if this is an options metadata entry, not an app to focus
+  if echo "$APP_CONFIG_JSON" | jq -e 'has("options")' >/dev/null; then
+    echo "DEBUG: Skipping options metadata entry: $APP_CONFIG_JSON" >>"$LOG_FILE"
+    CURRENT_ATTEMPT_INDEX=$(((CURRENT_ATTEMPT_INDEX + 1) % ${#WINDOW_CONFIGS[@]}))
+    continue # Skip to the next iteration of the loop
+  fi
   echo "DEBUG: APP_CONFIG_JSON=$APP_CONFIG_JSON" >>"$LOG_FILE"
 
   APP_NAME=$(echo "$APP_CONFIG_JSON" | jq -r 'keys[0]')

@@ -548,39 +548,27 @@ if [[ -n "$next_window_to_focus" ]]; then # Proceed only if a window was determi
   yabai -m window --focus "$next_window_to_focus" 2>&1
   YABAI_EXIT_CODE=$?
 
-    # Read the entire config file
-    CONFIG_CONTENT=$(cat "$CONFIG_FILE")
-  
-      # Check if grayscale toggling is enabled in config.json
-      ENABLE_GRAYSCALE_TOGGLE=$(echo "$CONFIG_CONTENT" | jq -r '.enable_grayscale_toggle // false')  
-    # Grayscale logic: Only apply if enabled in config
-    if [[ "$ENABLE_GRAYSCALE_TOGGLE" == "true" ]]; then
-      # Grayscale logic: Turn off if hotkey '1' is used and the app is configured for hotkey '1'
-      if [[ "$hotkey_arg" == "1" ]]; then
-        # Get the list of app names configured for hotkey '1'
-        CONFIGURED_APPS_FOR_HOTKEY_1=$(echo "$WINDOW_FOCUS_JSON" | jq -r ".\"1\" // [] | .[] | keys[]")
-        
-        IS_APP_CONFIGURED_FOR_HOTKEY_1=false
-        for configured_app in $CONFIGURED_APPS_FOR_HOTKEY_1; do
-          if [[ "$app_name" == "$configured_app" ]]; then
-            IS_APP_CONFIGURED_FOR_HOTKEY_1=true
-            break
-          fi
-        done
-  
-        if $IS_APP_CONFIGURED_FOR_HOTKEY_1; then
-          toggle_grayscale_filter "false" # Disable grayscale
-        else
-          toggle_grayscale_filter "true" # Enable grayscale
-        fi
-      else
-        toggle_grayscale_filter "true" # Enable grayscale for other hotkeys
-      fi
+  # Read the entire config file
+  CONFIG_CONTENT=$(cat "$CONFIG_FILE")
+
+  # Check if grayscale toggling is enabled in config.json
+  ENABLE_GRAYSCALE_TOGGLE=$(echo "$CONFIG_CONTENT" | jq -r '.enable_grayscale_toggle // false')
+
+  # Grayscale logic: Only apply if enabled in config
+  if [[ "$ENABLE_GRAYSCALE_TOGGLE" == "true" ]]; then
+    # Check if the current hotkey's configuration has an "options" object with "grayscale_off": true
+    SHOULD_GRAYSCALE_BE_OFF=$(echo "$CONFIG_CONTENT" | jq -r --arg hotkey "$hotkey_arg" ' 
+      .window_focus[$hotkey][] | select(has("options") and .options.grayscale_off == true) | .options.grayscale_off // false
+      ' | head -n 1)
+
+    if [[ "$SHOULD_GRAYSCALE_BE_OFF" == "true" ]]; then
+      toggle_grayscale_filter "false" # Disable grayscale
     else
-      echo "[Debug] Grayscale toggling is disabled in config.json. Skipping." >> "$LOG_FILE"
+      toggle_grayscale_filter "true" # Enable grayscale
     fi
-  
-    # Suppress "no such window" error message if focusing the only window after one was closed,  # as yabai might take a moment to update its internal state. Focus usually still works.
+  else
+    echo "[Debug] Grayscale toggling is disabled in config.json. Skipping." >> "$LOG_FILE"
+  fi    # Suppress "no such window" error message if focusing the only window after one was closed,  # as yabai might take a moment to update its internal state. Focus usually still works.
   if [ $YABAI_EXIT_CODE -ne 0 ]; then
     echo "ERROR: yabai failed to focus window ID $next_window_to_focus. Exit code: $YABAI_EXIT_CODE." >>"$LOG_FILE"
     exit 1
