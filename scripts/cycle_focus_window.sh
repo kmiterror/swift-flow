@@ -125,7 +125,7 @@ for ((k = 0; k < ${#WINDOW_CONFIGS[@]}; k++)); do
   APP_CONFIG_JSON="${WINDOW_CONFIGS[$CURRENT_ATTEMPT_INDEX]}"
   # Skip if this is an options metadata entry, not an app to focus
   if echo "$APP_CONFIG_JSON" | jq -e 'has("options")' >/dev/null; then
-    echo "DEBUG: Skipping options metadata entry: $APP_CONFIG_JSON" >>"$LOG_FILE"
+    echo "DEBUG: Skipping options metadata entry: $APP_CONFIG_JSON (Index: $CURRENT_ATTEMPT_INDEX)" >>"$LOG_FILE"
     CURRENT_ATTEMPT_INDEX=$(((CURRENT_ATTEMPT_INDEX + 1) % ${#WINDOW_CONFIGS[@]}))
     continue # Skip to the next iteration of the loop
   fi
@@ -140,9 +140,9 @@ for ((k = 0; k < ${#WINDOW_CONFIGS[@]}; k++)); do
 
   set +e # Temporarily disable exit on error
   if [ -z "$WINDOW_TITLE_PATTERN" ] || [ "$WINDOW_TITLE_PATTERN" == "null" ]; then
-    "$SCRIPTS_BIN_DIR/focus_specific_window.sh" "$APP_NAME" "" "$hotkey"
+    "$SCRIPTS_BIN_DIR/focus_specific_window.sh" "$APP_NAME" "" "$hotkey" "$APP_CONFIG_JSON"
   else
-    "$SCRIPTS_BIN_DIR/focus_specific_window.sh" "$APP_NAME" "$WINDOW_TITLE_PATTERN" "$hotkey"
+    "$SCRIPTS_BIN_DIR/focus_specific_window.sh" "$APP_NAME" "$WINDOW_TITLE_PATTERN" "$hotkey" "$APP_CONFIG_JSON"
   fi
   EXIT_CODE=$?
   set -e # Re-enable exit on error

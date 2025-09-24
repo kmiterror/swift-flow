@@ -265,10 +265,41 @@ if [[ "$app_windows_count" -eq 0 ]]; then
         exit 1
       fi
     fi
-  else
+  else # Not Google Chrome, and app_windows_count is 0
+    echo "Opening generic application: $app_name" >>"$LOG_FILE"
     open -a "$app_name"
-    # If generic open, we can't reliably wait for a specific window title, so exit.
-    exit 0
+    if [ $? -ne 0 ]; then
+      echo "ERROR: Failed to open application '$app_name'." >>"$LOG_FILE"
+      exit 1
+    fi
+
+    echo "Application launched. Waiting for window to appear and focusing..." >>"$LOG_FILE"
+    # Wait for the new window to appear and focus it
+    MAX_RETRIES=10
+    RETRY_COUNT=0
+    NEW_WINDOW_ID=""
+    while [[ -z "$NEW_WINDOW_ID" && "$RETRY_COUNT" -lt "$MAX_RETRIES" ]]; do
+      sleep 0.5 # Wait for 0.5 seconds
+      # Refresh all_windows cache
+      "$HOME/.local/switch-flow/scripts/refresh_window_list.sh" >/dev/null 2>&1
+      all_windows=$(cat "$cache_file")
+
+      NEW_WINDOW_ID=$(echo "$all_windows" | jq -r --arg app "$app_name" --arg prefix "$original_window_title_prefix_arg" \
+        '.[] | select(.app == $app and (.title // "" | tostring | contains($prefix))) | .id' | head -n 1)
+
+      if [[ -n "$NEW_WINDOW_ID" ]]; then
+        echo "Found newly opened window ID: $NEW_WINDOW_ID for app '$app_name'" >>"$LOG_FILE"
+        next_window_to_focus="$NEW_WINDOW_ID"
+        break
+      fi
+      RETRY_COUNT=$((RETRY_COUNT + 1))
+      echo "Retry $RETRY_COUNT: Still waiting for window for app '$app_name' to appear." >>"$LOG_FILE"
+    done
+
+    if [[ -z "$NEW_WINDOW_ID" ]]; then
+      echo "ERROR: Timed out waiting for window for app '$app_name' to appear after launch." >>"$LOG_FILE"
+      exit 1
+    fi
   fi
 
 else # app_windows_count > 0, meaning there are existing windows to consider
