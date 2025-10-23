@@ -23,7 +23,11 @@ if [[ -n "$NEW_WINDOW_APP" ]] && [[ "$NEW_WINDOW_APP" != "null" ]]; then
   # Use a single jq query to find the window_placement action for the new app
   MATCHING_PLACEMENT_ACTION=$(jq -r \
     --arg new_app "$NEW_WINDOW_APP" \
-    '.window_focus | map(.[]) | flatten | map(select(.[$new_app] != null and .window_placement != null)) | .[0].window_placement // empty' "$CONFIG_FILE" | head -n 1)
+    '.window_focus \
+    | map(.[]) \
+    | flatten \
+    | map(select(.[$new_app] != null and .window_placement != null)) \
+    | .[0].window_placement // empty' "$CONFIG_FILE" | head -n 1)
 
   echo "DEBUG (handle_window_created): MATCHING_PLACEMENT_ACTION=$MATCHING_PLACEMENT_ACTION" >> "$LOG_FILE"
 

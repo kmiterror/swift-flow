@@ -459,7 +459,7 @@ else # app_windows_count > 0, meaning there are existing windows to consider
       echo "P5: Using first window ID $next_window_to_focus ('$first_win_title') from the cycle list for original prefix '$original_window_title_prefix_arg'." >>"$LOG_FILE"
     fi
   fi # End of current_window_is_in_cycle / initial focus logic
-fi # Closes: if [[ "$app_windows_count" -eq 0 ]]; then
+fi   # Closes: if [[ "$app_windows_count" -eq 0 ]]; then
 
 # --- TMUX Operations ---
 if [[ -n "$next_window_to_focus" ]]; then # Proceed only if a window was determined
@@ -639,8 +639,8 @@ if [[ -n "$next_window_to_focus" ]]; then # Proceed only if a window was determi
       toggle_grayscale_filter "true" # Enable grayscale
     fi
   else
-    echo "[Debug] Grayscale toggling is disabled in config.json. Skipping." >> "$LOG_FILE"
-  fi    # Suppress "no such window" error message if focusing the only window after one was closed,  # as yabai might take a moment to update its internal state. Focus usually still works.
+    echo "[Debug] Grayscale toggling is disabled in config.json. Skipping." >>"$LOG_FILE"
+  fi # Suppress "no such window" error message if focusing the only window after one was closed,  # as yabai might take a moment to update its internal state. Focus usually still works.
   if [ $YABAI_EXIT_CODE -ne 0 ]; then
     echo "ERROR: yabai failed to focus window ID $next_window_to_focus. Exit code: $YABAI_EXIT_CODE." >>"$LOG_FILE"
     exit 1
