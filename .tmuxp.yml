@@ -1,0 +1,16 @@
+session_name: switch-flow
+start_directory: .
+
+windows:
+  - window_name: ide
+    panes:
+      - nvim .
+
+  - window_name: ai
+    panes:
+      - gemini
+
+  - window_name: config
+    panes:
+      - shell_command:
+          - cd ~/.config/switch-flow/
